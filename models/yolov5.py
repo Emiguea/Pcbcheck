@@ -1,7 +1,64 @@
 import torch
 import torch.nn as nn
 import math
-from models.common import Conv, C3, SPPF, Detect, Concat
+from copy import deepcopy
+from models.common import Conv, C3, SPPF, Detect, Concat, Focus, SPP, DWConv
+
+MODULE_WHITELIST = {
+    'Conv': Conv,
+    'C3': C3,
+    'SPP': SPP,
+    'SPPF': SPPF,
+    'Focus': Focus,
+    'Concat': Concat,
+    'Detect': Detect,
+    'DWConv': DWConv,
+    'Upsample': nn.Upsample,
+    'BatchNorm2d': nn.BatchNorm2d,
+}
+
+
+def safe_eval_module(module_name):
+    if module_name in MODULE_WHITELIST:
+        return MODULE_WHITELIST[module_name]
+    
+    if '.' in module_name:
+        parts = module_name.split('.')
+        if len(parts) == 2 and parts[0] == 'nn':
+            if hasattr(nn, parts[1]):
+                return getattr(nn, parts[1])
+    
+    raise ValueError(f"Module '{module_name}' is not in the whitelist. "
+                     f"Allowed modules: {list(MODULE_WHITELIST.keys())}")
+
+
+def safe_eval_arg(arg_str):
+    if not isinstance(arg_str, str):
+        return arg_str
+    
+    if arg_str == 'None':
+        return None
+    if arg_str == 'True':
+        return True
+    if arg_str == 'False':
+        return False
+    if arg_str == 'nearest':
+        return 'nearest'
+    if arg_str == 'bilinear':
+        return 'bilinear'
+    
+    try:
+        return int(arg_str)
+    except ValueError:
+        pass
+    
+    try:
+        return float(arg_str)
+    except ValueError:
+        pass
+    
+    raise ValueError(f"Cannot safely evaluate argument: '{arg_str}'. "
+                     f"Use literal values or allowed strings: None, True, False, 'nearest', 'bilinear'")
 
 
 class YOLOv5(nn.Module):
@@ -76,13 +133,15 @@ def parse_model(d, ch):
     layers, save, c2 = [], [], ch[-1]
     
     for i, (f, n, m, args) in enumerate(d['backbone'] + d['head']):
-        m = eval(m) if isinstance(m, str) else m
+        if isinstance(m, str):
+            m = safe_eval_module(m)
+        
         for j, a in enumerate(args):
-            with contextlib.suppress(NameError):
-                args[j] = eval(a) if isinstance(a, str) else a
+            if isinstance(a, str):
+                args[j] = safe_eval_arg(a)
         
         n = max(round(n * gd), 1) if n > 1 else n
-        if m in [Conv, C3, SPPF]:
+        if m in [Conv, C3, SPPF, SPP, Focus, DWConv]:
             c1, c2 = ch[f], args[0]
             if c2 != no:
                 c2 = make_divisible(c2 * gw, 8)
@@ -99,6 +158,8 @@ def parse_model(d, ch):
             args.append([ch[x] for x in f])
             if isinstance(args[1], int):
                 args[1] = [list(range(args[1] * 2))] * len(f)
+        elif m is nn.Upsample:
+            c2 = ch[f]
         else:
             c2 = ch[f]
         
@@ -118,10 +179,6 @@ def parse_model(d, ch):
 
 def make_divisible(x, divisor):
     return math.ceil(x / divisor) * divisor
-
-
-import contextlib
-from copy import deepcopy
 
 
 def create_yolov5s(ch=3, nc=3, anchors=None):
