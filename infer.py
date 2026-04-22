@@ -12,6 +12,21 @@ import json
 import time
 
 from models.yolov5 import create_yolov5s
+from utils.severity_grading import (
+    DefectSeverityGrader,
+    DefectSeverity,
+    SeverityLevel,
+    SEVERITY_NAMES,
+    SEVERITY_COLORS,
+    draw_severity_annotations
+)
+from utils.density_heatmap import (
+    DefectDensityHeatmap,
+    DensityResult,
+    overlay_heatmap,
+    draw_hotspots,
+    add_legend_to_image
+)
 
 
 def load_config(config_path):
@@ -174,7 +189,21 @@ def draw_detections(img, detections, class_names, colors=None):
     return img_copy
 
 
-def detect_single_image(model, img_path, device, img_size=640, conf_thres=0.25, iou_thres=0.45, class_names=None):
+def defect_severity_to_dict(severity: DefectSeverity) -> Dict:
+    return {
+        'category': severity.category,
+        'category_name': severity.category_name,
+        'bbox': severity.bbox,
+        'score': severity.score,
+        'severity_level': int(severity.severity_level),
+        'severity_name': severity.severity_name,
+        'severity_score': severity.severity_score,
+        'contributing_factors': severity.contributing_factors
+    }
+
+
+def detect_single_image(model, img_path, device, img_size=640, conf_thres=0.25, iou_thres=0.45, class_names=None,
+                         severity_grader=None, heatmap_generator=None, heatmap_config=None):
     img0 = cv2.imread(img_path)
     if img0 is None:
         raise ValueError(f'Could not read image: {img_path}')
@@ -205,10 +234,50 @@ def detect_single_image(model, img_path, device, img_size=640, conf_thres=0.25, 
                     'category': int(cls)
                 })
     
-    return detections, img0
+    result = {
+        'image_path': str(img_path),
+        'image_name': Path(img_path).name,
+        'detections': detections,
+        'defect_count': len(detections)
+    }
+    
+    if detections:
+        result['defect_categories'] = list(set(d['category'] for d in detections))
+    
+    graded_defects = None
+    overall_risk = None
+    if severity_grader and detections:
+        try:
+            graded_defects = severity_grader.grade_all_defects(detections, img0.shape[:2])
+            result['graded_defects'] = [defect_severity_to_dict(d) for d in graded_defects]
+            
+            overall_risk = severity_grader.get_overall_risk(graded_defects)
+            result['overall_risk'] = overall_risk
+        except Exception as e:
+            print(f'Warning: Severity grading failed - {e}')
+    
+    density_result = None
+    if heatmap_generator and detections:
+        try:
+            threshold_ratio = heatmap_config.get('threshold_ratio', 0.7) if heatmap_config else 0.7
+            density_result = heatmap_generator.generate(detections, img0.shape[:2], threshold_ratio=threshold_ratio)
+            
+            result['density_info'] = {
+                'max_density': density_result.max_density,
+                'min_density': density_result.min_density,
+                'avg_density': density_result.avg_density,
+                'hotspot_count': len(density_result.hotspots),
+                'hotspots': density_result.hotspots
+            }
+        except Exception as e:
+            print(f'Warning: Density heatmap generation failed - {e}')
+    
+    return result, img0, graded_defects, density_result, overall_risk
 
 
-def detect_images(model, source, device, img_size=640, conf_thres=0.25, iou_thres=0.45, class_names=None, output_dir=None):
+def detect_images(model, source, device, img_size=640, conf_thres=0.25, iou_thres=0.45, class_names=None,
+                  output_dir=None, severity_grader=None, heatmap_generator=None, heatmap_config=None,
+                  save_severity_images=False, save_heatmap_images=False, add_heatmap_legend=True):
     source_path = Path(source)
     
     if source_path.is_file():
@@ -227,31 +296,56 @@ def detect_images(model, source, device, img_size=640, conf_thres=0.25, iou_thre
     pbar = tqdm(images, desc='Detecting')
     for img_path in pbar:
         try:
-            detections, img0 = detect_single_image(
-                model, str(img_path), device, img_size, conf_thres, iou_thres, class_names
+            result, img0, graded_defects, density_result, overall_risk = detect_single_image(
+                model=model,
+                img_path=str(img_path),
+                device=device,
+                img_size=img_size,
+                conf_thres=conf_thres,
+                iou_thres=iou_thres,
+                class_names=class_names,
+                severity_grader=severity_grader,
+                heatmap_generator=heatmap_generator,
+                heatmap_config=heatmap_config
             )
-            
-            result = {
-                'image_path': str(img_path),
-                'image_name': Path(img_path).name,
-                'detections': detections,
-                'defect_count': len(detections)
-            }
-            
-            if detections:
-                result['defect_categories'] = list(set(d['category'] for d in detections))
             
             all_results.append(result)
             
-            if output_dir and len(detections) > 0:
-                output_path = Path(output_dir) / Path(img_path).name
-                img_with_detections = draw_detections(img0, detections, class_names)
-                cv2.imwrite(str(output_path), img_with_detections)
+            if output_dir:
+                output_path_base = Path(output_dir) / Path(img_path).stem
+                
+                if result['detections']:
+                    standard_output = output_path_base.with_suffix('.jpg')
+                    img_with_detections = draw_detections(img0, result['detections'], class_names)
+                    cv2.imwrite(str(standard_output), img_with_detections)
+                
+                if save_severity_images and graded_defects:
+                    severity_output = output_path_base.parent / f"{output_path_base.stem}_severity.jpg"
+                    img_with_severity = draw_severity_annotations(img0, graded_defects)
+                    cv2.imwrite(str(severity_output), img_with_severity)
+                
+                if save_heatmap_images and density_result:
+                    heatmap_output = output_path_base.parent / f"{output_path_base.stem}_heatmap.jpg"
+                    
+                    img_overlayed = overlay_heatmap(img0, density_result.heatmap, alpha=heatmap_config.get('alpha', 0.6) if heatmap_config else 0.6)
+                    
+                    if heatmap_config and heatmap_config.get('draw_hotspots', True):
+                        img_overlayed = draw_hotspots(img_overlayed, density_result.hotspots)
+                    
+                    if add_heatmap_legend:
+                        img_overlayed = add_legend_to_image(img_overlayed, labels=['高', '中', '低'])
+                    
+                    cv2.imwrite(str(heatmap_output), img_overlayed)
             
-            pbar.set_postfix({'defects': len(detections)})
+            postfix = {'defects': result['defect_count']}
+            if overall_risk:
+                postfix['risk'] = overall_risk['overall_severity']
+            pbar.set_postfix(postfix)
         
         except Exception as e:
             print(f'Error processing {img_path}: {e}')
+            import traceback
+            traceback.print_exc()
             continue
     
     return all_results
@@ -263,14 +357,14 @@ def save_results_json(results, output_path):
     print(f'Results saved to {output_path}')
 
 
-def print_summary(results, class_names):
+def print_summary(results, class_names, include_severity=True):
     total_images = len(results)
     total_defects = sum(r['defect_count'] for r in results)
     defective_images = sum(1 for r in results if r['defect_count'] > 0)
     
-    print('\n' + '=' * 60)
+    print('\n' + '=' * 70)
     print('检测结果摘要')
-    print('=' * 60)
+    print('=' * 70)
     print(f'总检测图片数: {total_images}')
     print(f'有缺陷图片数: {defective_images}')
     print(f'无缺陷图片数: {total_images - defective_images}')
@@ -287,11 +381,34 @@ def print_summary(results, class_names):
         cat_name = class_names[cat] if cat < len(class_names) else f'Class_{cat}'
         print(f'  {cat_name}: {count}个')
     
+    if include_severity:
+        severity_distribution = {name: 0 for name in SEVERITY_NAMES.values()}
+        risk_distribution = {}
+        
+        for result in results:
+            if 'overall_risk' in result:
+                risk = result['overall_risk']['overall_severity']
+                risk_distribution[risk] = risk_distribution.get(risk, 0) + 1
+                
+                dist = result['overall_risk'].get('severity_distribution', {})
+                for name, count in dist.items():
+                    severity_distribution[name] = severity_distribution.get(name, 0) + count
+        
+        print('\n风险等级分布:')
+        for risk, count in sorted(risk_distribution.items(), key=lambda x: x[1], reverse=True):
+            print(f'  {risk}: {count}张图片')
+        
+        if total_defects > 0:
+            print('\n缺陷严重程度分布:')
+            for name, count in severity_distribution.items():
+                if count > 0:
+                    print(f'  {name}: {count}个')
+    
     if total_images > 0:
         defect_rate = defective_images / total_images * 100
         print(f'\n缺陷图片率: {defect_rate:.2f}%')
     
-    print('=' * 60)
+    print('=' * 70)
 
 
 def main():
@@ -306,6 +423,15 @@ def main():
     parser.add_argument('--output_dir', type=str, default='./runs/detect', help='Output directory')
     parser.add_argument('--save_json', action='store_true', help='Save results as JSON')
     parser.add_argument('--save_images', action='store_true', help='Save images with detections')
+    
+    parser.add_argument('--no_severity', action='store_true', help='Disable severity grading')
+    parser.add_argument('--severity_output', action='store_true', help='Save severity annotated images')
+    
+    parser.add_argument('--no_heatmap', action='store_true', help='Disable density heatmap')
+    parser.add_argument('--heatmap_output', action='store_true', help='Save heatmap images')
+    parser.add_argument('--grid_size', type=int, default=None, help='Heatmap grid size')
+    parser.add_argument('--heatmap_alpha', type=float, default=None, help='Heatmap overlay alpha')
+    parser.add_argument('--no_legend', action='store_true', help='Do not add legend to heatmap')
     
     args = parser.parse_args()
     
@@ -329,8 +455,34 @@ def main():
     
     print(f'Class names: {class_names}')
     
-    output_img_dir = output_dir / 'images' if args.save_images else None
-    if output_img_dir:
+    severity_grader = None
+    if not args.no_severity:
+        severity_config = config.get('severity_grading', {})
+        if severity_config.get('enabled', True):
+            print('Initializing severity grading...')
+            severity_grader = DefectSeverityGrader(class_names, severity_config)
+            print('  Severity grading enabled')
+        else:
+            print('  Severity grading disabled in config')
+    
+    heatmap_generator = None
+    heatmap_config = None
+    if not args.no_heatmap:
+        heatmap_config = config.get('density_heatmap', {})
+        if heatmap_config.get('enabled', True):
+            print('Initializing density heatmap generator...')
+            grid_size = args.grid_size if args.grid_size is not None else heatmap_config.get('grid_size', 20)
+            sigma = heatmap_config.get('sigma', 50.0)
+            alpha = args.heatmap_alpha if args.heatmap_alpha is not None else heatmap_config.get('alpha', 0.6)
+            
+            heatmap_generator = DefectDensityHeatmap(grid_size=grid_size, sigma=sigma, alpha=alpha)
+            print(f'  Heatmap enabled (grid_size={grid_size}, alpha={alpha})')
+        else:
+            print('  Heatmap disabled in config')
+    
+    output_img_dir = None
+    if args.save_images or args.severity_output or args.heatmap_output:
+        output_img_dir = output_dir / 'images'
         output_img_dir.mkdir(parents=True, exist_ok=True)
     
     print('\nStarting detection...')
@@ -342,16 +494,26 @@ def main():
         conf_thres=args.conf_thres,
         iou_thres=args.iou_thres,
         class_names=class_names,
-        output_dir=output_img_dir
+        output_dir=output_img_dir if args.save_images else None,
+        severity_grader=severity_grader,
+        heatmap_generator=heatmap_generator,
+        heatmap_config=heatmap_config,
+        save_severity_images=args.severity_output,
+        save_heatmap_images=args.heatmap_output,
+        add_heatmap_legend=not args.no_legend
     )
     
     if args.save_json:
         json_path = output_dir / 'results.json'
         save_results_json(results, json_path)
     
-    print_summary(results, class_names)
+    print_summary(results, class_names, include_severity=(severity_grader is not None))
     
     print('\n检测完成！')
+    if args.save_images or args.severity_output or args.heatmap_output:
+        print(f'输出目录: {output_img_dir}')
+    if args.save_json:
+        print(f'JSON结果: {json_path}')
 
 
 if __name__ == '__main__':

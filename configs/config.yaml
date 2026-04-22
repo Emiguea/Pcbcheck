@@ -1,16 +1,13 @@
-nc: 3  # 缺陷类别数
-names: ['短路', '断路', '焊点缺失']  # 类别名称
+nc: 3
+names: ['短路', '断路', '焊点缺失']
 
-# 图像尺寸
 img_size: 640
 
-# 锚框
 anchors:
-  - [10,13, 16,30, 33,23]  # P3/8
-  - [30,61, 62,45, 59,119]  # P4/16
-  - [116,90, 156,198, 373,326]  # P5/32
+  - [10,13, 16,30, 33,23]
+  - [30,61, 62,45, 59,119]
+  - [116,90, 156,198, 373,326]
 
-# 训练参数
 batch_size: 16
 epochs: 100
 lr0: 0.01
@@ -42,14 +39,47 @@ mosaic: 1.0
 mixup: 0.0
 copy_paste: 0.0
 
-# 模型结构
 depth_multiple: 0.33
 width_multiple: 0.50
 
-# 数据路径
 train: ./datasets/train
 val: ./datasets/val
 test: ./datasets/test
 
-# 输出路径
 output_dir: ./runs
+
+severity_grading:
+  enabled: true
+  category_weights:
+    '短路': 3.5
+    '断路': 3.2
+    '焊点缺失': 2.8
+  size_weights:
+    tiny: 0.5
+    small: 1.0
+    medium: 1.5
+    large: 2.0
+    huge: 2.5
+  size_thresholds:
+    tiny: 100
+    small: 400
+    medium: 900
+    large: 1600
+  confidence_weight: 1.2
+  density_weight: 0.8
+  severity_thresholds:
+    critical: 8.0
+    high: 6.0
+    medium: 4.0
+    low: 2.0
+  max_density_radius: 100
+
+density_heatmap:
+  enabled: true
+  grid_size: 20
+  sigma: 50.0
+  alpha: 0.6
+  threshold_ratio: 0.7
+  min_hotspot_size: 2
+  draw_hotspots: true
+  add_legend: true
