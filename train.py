@@ -14,6 +14,7 @@ from data.dataset import PCBDefectDataset, collate_fn
 from models.yolov5 import create_yolov5s
 from models.loss import ComputeLoss
 from utils.kmeans_anchors import generate_anchors
+from utils.nms import non_max_suppression_standalone
 
 
 def load_config(config_path):
@@ -62,15 +63,20 @@ def validate(model, dataloader, compute_loss, device, conf_thres=0.001, iou_thre
         targets = targets.to(device)
         
         pred = model(imgs)
-        loss, loss_items = compute_loss(pred, targets)
+        
+        if isinstance(pred, tuple):
+            inference_pred, train_pred = pred[0], pred[1]
+        else:
+            inference_pred, train_pred = None, pred
+        
+        loss, loss_items = compute_loss(train_pred, targets)
         
         total_loss += loss_items[3].item()
         
-        if not model.training:
-            pred = pred[0]
-            pred = non_max_suppression(pred, conf_thres, iou_thres)
+        if inference_pred is not None:
+            pred_nms = non_max_suppression_standalone(inference_pred, conf_thres, iou_thres)
             
-            for j, p in enumerate(pred):
+            for j, p in enumerate(pred_nms):
                 if p is not None and len(p):
                     for det in p:
                         all_preds.append({
@@ -80,7 +86,6 @@ def validate(model, dataloader, compute_loss, device, conf_thres=0.001, iou_thre
                             'category': int(det[5].cpu().numpy())
                         })
             
-            target_list = []
             for j in range(len(imgs)):
                 img_targets = targets[targets[:, 0] == j]
                 if len(img_targets):
@@ -94,78 +99,6 @@ def validate(model, dataloader, compute_loss, device, conf_thres=0.001, iou_thre
         pbar.set_postfix({'val_loss': f'{loss_items[3].item():.4f}'})
     
     return total_loss / len(dataloader), all_preds, all_targets
-
-
-def non_max_suppression(prediction, conf_thres=0.25, iou_thres=0.45, classes=None, agnostic=False, multi_label=False,
-                        labels=(), max_det=300):
-    nc = prediction.shape[2] - 5
-    xc = prediction[..., 4] > conf_thres
-    
-    min_wh, max_wh = 2, 4096
-    max_nms = 30000
-    time_limit = 10.0
-    redundant = True
-    multi_label &= nc > 1
-    
-    t = time.time()
-    output = [torch.zeros((0, 6), device=prediction.device)] * prediction.shape[0]
-    for xi, x in enumerate(prediction):
-        x = x[xc[xi]]
-        
-        if labels and len(labels[xi]):
-            l = labels[xi]
-            v = torch.zeros((len(l), nc + 5), device=x.device)
-            v[:, :4] = l[:, 1:5]
-            v[:, 4] = 1.0
-            v[range(len(l)), l[:, 0].long() + 5] = 1.0
-            x = torch.cat((x, v), 0)
-        
-        if not x.shape[0]:
-            continue
-        
-        x[:, 5:] *= x[:, 4:5]
-        
-        box = xywh2xyxy(x[:, :4])
-        
-        if multi_label:
-            i, j = (x[:, 5:] > conf_thres).nonzero(as_tuple=False).T
-            x = torch.cat((box[i], x[i, j + 5, None], j[:, None].float()), 1)
-        else:
-            conf, j = x[:, 5:].max(1, keepdim=True)
-            x = torch.cat((box, conf, j.float()), 1)[conf.view(-1) > conf_thres]
-        
-        if classes is not None:
-            x = x[(x[:, 5:6] == torch.tensor(classes, device=x.device)).any(1)]
-        
-        n = x.shape[0]
-        if not n:
-            continue
-        elif n > max_nms:
-            x = x[x[:, 4].argsort(descending=True)[:max_nms]]
-        
-        c = x[:, 5:6] * (0 if agnostic else max_wh)
-        boxes, scores = x[:, :4] + c, x[:, 4]
-        
-        i = torch.ops.torchvision.nms(boxes, scores, iou_thres)
-        if i.shape[0] > max_det:
-            i = i[:max_det]
-        
-        output[xi] = x[i]
-        
-        if (time.time() - t) > time_limit:
-            print(f'WARNING: NMS time limit {time_limit}s exceeded')
-            break
-    
-    return output
-
-
-def xywh2xyxy(x):
-    y = x.clone() if isinstance(x, torch.Tensor) else np.copy(x)
-    y[:, 0] = x[:, 0] - x[:, 2] / 2
-    y[:, 1] = x[:, 1] - x[:, 3] / 2
-    y[:, 2] = x[:, 0] + x[:, 2] / 2
-    y[:, 3] = x[:, 1] + x[:, 3] / 2
-    return y
 
 
 def main():

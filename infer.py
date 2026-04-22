@@ -27,6 +27,7 @@ from utils.density_heatmap import (
     draw_hotspots,
     add_legend_to_image
 )
+from utils.nms import non_max_suppression_standalone
 
 
 def load_config(config_path):
@@ -92,78 +93,6 @@ def clip_coords(boxes, shape):
         boxes[:, [1, 3]] = boxes[:, [1, 3]].clip(0, shape[0])
 
 
-def non_max_suppression(prediction, conf_thres=0.25, iou_thres=0.45, classes=None, agnostic=False, multi_label=False,
-                        labels=(), max_det=300):
-    nc = prediction.shape[2] - 5
-    xc = prediction[..., 4] > conf_thres
-    
-    min_wh, max_wh = 2, 4096
-    max_nms = 30000
-    time_limit = 10.0
-    redundant = True
-    multi_label &= nc > 1
-    
-    t = time.time()
-    output = [torch.zeros((0, 6), device=prediction.device)] * prediction.shape[0]
-    for xi, x in enumerate(prediction):
-        x = x[xc[xi]]
-        
-        if labels and len(labels[xi]):
-            l = labels[xi]
-            v = torch.zeros((len(l), nc + 5), device=x.device)
-            v[:, :4] = l[:, 1:5]
-            v[:, 4] = 1.0
-            v[range(len(l)), l[:, 0].long() + 5] = 1.0
-            x = torch.cat((x, v), 0)
-        
-        if not x.shape[0]:
-            continue
-        
-        x[:, 5:] *= x[:, 4:5]
-        
-        box = xywh2xyxy(x[:, :4])
-        
-        if multi_label:
-            i, j = (x[:, 5:] > conf_thres).nonzero(as_tuple=False).T
-            x = torch.cat((box[i], x[i, j + 5, None], j[:, None].float()), 1)
-        else:
-            conf, j = x[:, 5:].max(1, keepdim=True)
-            x = torch.cat((box, conf, j.float()), 1)[conf.view(-1) > conf_thres]
-        
-        if classes is not None:
-            x = x[(x[:, 5:6] == torch.tensor(classes, device=x.device)).any(1)]
-        
-        n = x.shape[0]
-        if not n:
-            continue
-        elif n > max_nms:
-            x = x[x[:, 4].argsort(descending=True)[:max_nms]]
-        
-        c = x[:, 5:6] * (0 if agnostic else max_wh)
-        boxes, scores = x[:, :4] + c, x[:, 4]
-        
-        i = torch.ops.torchvision.nms(boxes, scores, iou_thres)
-        if i.shape[0] > max_det:
-            i = i[:max_det]
-        
-        output[xi] = x[i]
-        
-        if (time.time() - t) > time_limit:
-            print(f'WARNING: NMS time limit {time_limit}s exceeded')
-            break
-    
-    return output
-
-
-def xywh2xyxy(x):
-    y = x.clone() if isinstance(x, torch.Tensor) else np.copy(x)
-    y[:, 0] = x[:, 0] - x[:, 2] / 2
-    y[:, 1] = x[:, 1] - x[:, 3] / 2
-    y[:, 2] = x[:, 0] + x[:, 2] / 2
-    y[:, 3] = x[:, 1] + x[:, 3] / 2
-    return y
-
-
 def draw_detections(img, detections, class_names, colors=None):
     if colors is None:
         colors = [(0, 255, 0), (0, 0, 255), (255, 0, 0), (255, 255, 0), (0, 255, 255)]
@@ -219,7 +148,7 @@ def detect_single_image(model, img_path, device, img_size=640, conf_thres=0.25, 
     with torch.no_grad():
         pred = model(img)
         pred = pred[0]
-        pred = non_max_suppression(pred, conf_thres, iou_thres)
+        pred = non_max_suppression_standalone(pred, conf_thres, iou_thres)
     
     detections = []
     for i, det in enumerate(pred):
@@ -494,7 +423,7 @@ def main():
         conf_thres=args.conf_thres,
         iou_thres=args.iou_thres,
         class_names=class_names,
-        output_dir=output_img_dir if args.save_images else None,
+        output_dir=output_img_dir,
         severity_grader=severity_grader,
         heatmap_generator=heatmap_generator,
         heatmap_config=heatmap_config,

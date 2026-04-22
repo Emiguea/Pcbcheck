@@ -69,12 +69,12 @@ class DefectDensityHeatmap:
     ) -> np.ndarray:
         height, width = img_shape[:2]
         
+        grid_max = density_grid.max()
+        grid_min = density_grid.min()
+        
         if normalize:
-            grid_max = density_grid.max()
-            grid_min = density_grid.min()
-            
-            if grid_max > grid_min:
-                density_grid = (density_grid - grid_min) / (grid_max - grid_min)
+            if grid_max > 0:
+                density_grid = density_grid / grid_max
             else:
                 density_grid = np.zeros_like(density_grid)
         
