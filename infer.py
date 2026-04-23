@@ -28,6 +28,16 @@ from utils.density_heatmap import (
     add_legend_to_image
 )
 from utils.nms import non_max_suppression_standalone
+from utils.region_aware_detector import (
+    RegionAwareDetector,
+    create_default_region_aware_detector,
+    region_aware_detections_to_dict
+)
+from utils.region_template import (
+    PCBRegionType,
+    REGION_NAMES,
+    REGION_COLORS
+)
 
 
 def load_config(config_path):
@@ -118,7 +128,42 @@ def draw_detections(img, detections, class_names, colors=None):
     return img_copy
 
 
-def defect_severity_to_dict(severity: DefectSeverity) -> Dict:
+def draw_region_aware_detections(img, detections, show_filtered=True):
+    result = img.copy()
+    
+    for det in detections:
+        bbox = det.detection['bbox']
+        x1, y1, x2, y2 = bbox
+        
+        color = REGION_COLORS.get(det.region_type, (128, 128, 128))
+        
+        if det.is_filtered:
+            if not show_filtered:
+                continue
+            color = (128, 128, 128)
+            thickness = 1
+        else:
+            thickness = 2
+        
+        cv2.rectangle(result, (x1, y1), (x2, y2), color, thickness)
+        
+        label = f"{det.region_name}: {det.original_score:.2f}"
+        if det.is_filtered:
+            label += f" (FILTERED, th={det.region_threshold:.2f})"
+        
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        font_scale = 0.5
+        label_thickness = 1
+        
+        (tw, th), _ = cv2.getTextSize(label, font, font_scale, label_thickness)
+        
+        cv2.rectangle(result, (x1, y1 - th - 10), (x1 + tw, y1), color, -1)
+        cv2.putText(result, label, (x1, y1 - 5), font, font_scale, (0, 0, 0), label_thickness, cv2.LINE_AA)
+    
+    return result
+
+
+def defect_severity_to_dict(severity: DefectSeverity) -> dict:
     return {
         'category': severity.category,
         'category_name': severity.category_name,
@@ -132,12 +177,20 @@ def defect_severity_to_dict(severity: DefectSeverity) -> Dict:
 
 
 def detect_single_image(model, img_path, device, img_size=640, conf_thres=0.25, iou_thres=0.45, class_names=None,
-                         severity_grader=None, heatmap_generator=None, heatmap_config=None):
+                         severity_grader=None, heatmap_generator=None, heatmap_config=None,
+                         region_detector=None, use_region_aware=True):
     img0 = cv2.imread(img_path)
     if img0 is None:
         raise ValueError(f'Could not read image: {img_path}')
     
-    img, ratio, pad = letterbox(img0, img_size, auto=False)
+    aligned_image = img0.copy()
+    registration_confidence = 0.0
+    
+    if use_region_aware and region_detector is not None:
+        if region_detector.template_image is not None:
+            aligned_image, registration_confidence, _ = region_detector.align_image(img0)
+    
+    img, ratio, pad = letterbox(aligned_image, img_size, auto=False)
     
     img = img.transpose((2, 0, 1))[::-1]
     img = np.ascontiguousarray(img)
@@ -153,7 +206,7 @@ def detect_single_image(model, img_path, device, img_size=640, conf_thres=0.25, 
     detections = []
     for i, det in enumerate(pred):
         if len(det):
-            det[:, :4] = scale_coords(img.shape[2:], det[:, :4], img0.shape, (ratio, pad)).round()
+            det[:, :4] = scale_coords(img.shape[2:], det[:, :4], aligned_image.shape, (ratio, pad)).round()
             
             for *xyxy, conf, cls in reversed(det):
                 x1, y1, x2, y2 = xyxy
@@ -167,17 +220,42 @@ def detect_single_image(model, img_path, device, img_size=640, conf_thres=0.25, 
         'image_path': str(img_path),
         'image_name': Path(img_path).name,
         'detections': detections,
-        'defect_count': len(detections)
+        'defect_count': len(detections),
+        'registration_confidence': registration_confidence
     }
     
     if detections:
         result['defect_categories'] = list(set(d['category'] for d in detections))
     
+    region_aware_result = None
+    if use_region_aware and region_detector is not None and detections:
+        try:
+            region_aware_result = region_detector.process_detections(
+                detections,
+                img0,
+                aligned_image,
+                global_threshold=conf_thres
+            )
+            result['region_aware'] = {
+                'kept_detections': region_aware_detections_to_dict(region_aware_result['kept_detections']),
+                'filtered_detections': region_aware_detections_to_dict(region_aware_result['filtered_detections']),
+                'region_statistics': region_aware_result['region_statistics'],
+                'total_kept': region_aware_result['total_kept'],
+                'total_filtered': region_aware_result['total_filtered']
+            }
+            detections = [rd.detection for rd in region_aware_result['kept_detections']]
+            result['detections'] = detections
+            result['defect_count'] = len(detections)
+        except Exception as e:
+            print(f'Warning: Region aware processing failed - {e}')
+            import traceback
+            traceback.print_exc()
+    
     graded_defects = None
     overall_risk = None
     if severity_grader and detections:
         try:
-            graded_defects = severity_grader.grade_all_defects(detections, img0.shape[:2])
+            graded_defects = severity_grader.grade_all_defects(detections, aligned_image.shape[:2])
             result['graded_defects'] = [defect_severity_to_dict(d) for d in graded_defects]
             
             overall_risk = severity_grader.get_overall_risk(graded_defects)
@@ -189,7 +267,7 @@ def detect_single_image(model, img_path, device, img_size=640, conf_thres=0.25, 
     if heatmap_generator and detections:
         try:
             threshold_ratio = heatmap_config.get('threshold_ratio', 0.7) if heatmap_config else 0.7
-            density_result = heatmap_generator.generate(detections, img0.shape[:2], threshold_ratio=threshold_ratio)
+            density_result = heatmap_generator.generate(detections, aligned_image.shape[:2], threshold_ratio=threshold_ratio)
             
             result['density_info'] = {
                 'max_density': density_result.max_density,
@@ -201,12 +279,14 @@ def detect_single_image(model, img_path, device, img_size=640, conf_thres=0.25, 
         except Exception as e:
             print(f'Warning: Density heatmap generation failed - {e}')
     
-    return result, img0, graded_defects, density_result, overall_risk
+    return result, aligned_image, graded_defects, density_result, overall_risk, region_aware_result
 
 
 def detect_images(model, source, device, img_size=640, conf_thres=0.25, iou_thres=0.45, class_names=None,
                   output_dir=None, severity_grader=None, heatmap_generator=None, heatmap_config=None,
-                  save_severity_images=False, save_heatmap_images=False, add_heatmap_legend=True):
+                  region_detector=None, use_region_aware=True,
+                  save_severity_images=False, save_heatmap_images=False, add_heatmap_legend=True,
+                  save_region_images=False, show_filtered=True):
     source_path = Path(source)
     
     if source_path.is_file():
@@ -225,7 +305,7 @@ def detect_images(model, source, device, img_size=640, conf_thres=0.25, iou_thre
     pbar = tqdm(images, desc='Detecting')
     for img_path in pbar:
         try:
-            result, img0, graded_defects, density_result, overall_risk = detect_single_image(
+            result, img0, graded_defects, density_result, overall_risk, region_aware_result = detect_single_image(
                 model=model,
                 img_path=str(img_path),
                 device=device,
@@ -235,7 +315,9 @@ def detect_images(model, source, device, img_size=640, conf_thres=0.25, iou_thre
                 class_names=class_names,
                 severity_grader=severity_grader,
                 heatmap_generator=heatmap_generator,
-                heatmap_config=heatmap_config
+                heatmap_config=heatmap_config,
+                region_detector=region_detector,
+                use_region_aware=use_region_aware
             )
             
             all_results.append(result)
@@ -248,6 +330,17 @@ def detect_images(model, source, device, img_size=640, conf_thres=0.25, iou_thre
                     img_with_detections = draw_detections(img0, result['detections'], class_names)
                     cv2.imwrite(str(standard_output), img_with_detections)
                 
+                if save_region_images and region_aware_result is not None:
+                    region_output = output_path_base.parent / f"{output_path_base.stem}_region.jpg"
+                    
+                    all_region_detections = region_aware_result['kept_detections'] + region_aware_result['filtered_detections']
+                    img_with_regions = draw_region_aware_detections(img0, all_region_detections, show_filtered=show_filtered)
+                    
+                    if region_detector is not None and region_detector.template is not None:
+                        img_with_regions = region_detector.visualize_regions(img_with_regions, draw_mask=True, draw_labels=True, alpha=0.2)
+                    
+                    cv2.imwrite(str(region_output), img_with_regions)
+                
                 if save_severity_images and graded_defects:
                     severity_output = output_path_base.parent / f"{output_path_base.stem}_severity.jpg"
                     img_with_severity = draw_severity_annotations(img0, graded_defects)
@@ -256,7 +349,8 @@ def detect_images(model, source, device, img_size=640, conf_thres=0.25, iou_thre
                 if save_heatmap_images and density_result:
                     heatmap_output = output_path_base.parent / f"{output_path_base.stem}_heatmap.jpg"
                     
-                    img_overlayed = overlay_heatmap(img0, density_result.heatmap, alpha=heatmap_config.get('alpha', 0.6) if heatmap_config else 0.6)
+                    alpha = heatmap_config.get('alpha', 0.6) if heatmap_config else 0.6
+                    img_overlayed = overlay_heatmap(img0, density_result.heatmap, alpha=alpha)
                     
                     if heatmap_config and heatmap_config.get('draw_hotspots', True):
                         img_overlayed = draw_hotspots(img_overlayed, density_result.hotspots)
@@ -269,6 +363,9 @@ def detect_images(model, source, device, img_size=640, conf_thres=0.25, iou_thre
             postfix = {'defects': result['defect_count']}
             if overall_risk:
                 postfix['risk'] = overall_risk['overall_severity']
+            if region_aware_result:
+                postfix['kept'] = region_aware_result['total_kept']
+                postfix['filtered'] = region_aware_result['total_filtered']
             pbar.set_postfix(postfix)
         
         except Exception as e:
@@ -286,7 +383,7 @@ def save_results_json(results, output_path):
     print(f'Results saved to {output_path}')
 
 
-def print_summary(results, class_names, include_severity=True):
+def print_summary(results, class_names, include_severity=True, include_region=True):
     total_images = len(results)
     total_defects = sum(r['defect_count'] for r in results)
     defective_images = sum(1 for r in results if r['defect_count'] > 0)
@@ -309,6 +406,32 @@ def print_summary(results, class_names, include_severity=True):
     for cat, count in sorted(category_counts.items()):
         cat_name = class_names[cat] if cat < len(class_names) else f'Class_{cat}'
         print(f'  {cat_name}: {count}个')
+    
+    if include_region:
+        total_kept = sum(r.get('region_aware', {}).get('total_kept', 0) for r in results if 'region_aware' in r)
+        total_filtered = sum(r.get('region_aware', {}).get('total_filtered', 0) for r in results if 'region_aware' in r)
+        
+        if total_kept + total_filtered > 0:
+            print(f'\n区域感知过滤统计:')
+            print(f'  保留的缺陷数: {total_kept}')
+            print(f'  过滤的缺陷数: {total_filtered}')
+            
+            region_stats = {}
+            for result in results:
+                if 'region_aware' in result:
+                    stats = result['region_aware'].get('region_statistics', {})
+                    for region_name, data in stats.items():
+                        if region_name not in region_stats:
+                            region_stats[region_name] = {'count': 0, 'total_score': 0.0}
+                        region_stats[region_name]['count'] += data.get('count', 0)
+                        region_stats[region_name]['total_score'] += data.get('avg_score', 0) * data.get('count', 0)
+            
+            if region_stats:
+                print('\n各区域检测统计:')
+                for region_name, data in sorted(region_stats.items()):
+                    if data['count'] > 0:
+                        avg_score = data['total_score'] / data['count']
+                        print(f'  {region_name}: {data["count"]}个, 平均置信度: {avg_score:.3f}')
     
     if include_severity:
         severity_distribution = {name: 0 for name in SEVERITY_NAMES.values()}
@@ -362,6 +485,13 @@ def main():
     parser.add_argument('--heatmap_alpha', type=float, default=None, help='Heatmap overlay alpha')
     parser.add_argument('--no_legend', action='store_true', help='Do not add legend to heatmap')
     
+    parser.add_argument('--no_region_aware', action='store_true', help='Disable region aware detection')
+    parser.add_argument('--region_output', action='store_true', help='Save region aware detection images')
+    parser.add_argument('--template_file', type=str, default='', help='Path to PCB template JSON file')
+    parser.add_argument('--template_image', type=str, default='', help='Path to PCB template image')
+    parser.add_argument('--no_registration', action='store_true', help='Disable image registration')
+    parser.add_argument('--show_filtered', action='store_true', help='Show filtered detections in output')
+    
     args = parser.parse_args()
     
     config = load_config(args.config)
@@ -409,8 +539,64 @@ def main():
         else:
             print('  Heatmap disabled in config')
     
+    region_detector = None
+    use_region_aware = not args.no_region_aware
+    if use_region_aware:
+        region_config = config.get('region_aware_detection', {})
+        if region_config.get('enabled', True):
+            print('Initializing region aware detection...')
+            
+            use_registration = not args.no_registration and region_config.get('use_registration', True)
+            registration_method = region_config.get('registration_method', 'homography')
+            default_threshold = region_config.get('default_region_threshold', 0.25)
+            
+            region_thresholds = region_config.get('region_thresholds', {
+                'power': 0.5, 'signal': 0.3, 'pad': 0.4, 'silkscreen': 0.25
+            })
+            
+            template_file = args.template_file if args.template_file else region_config.get('template_file', '')
+            template_image_file = args.template_image if args.template_image else region_config.get('template_image', '')
+            
+            use_default_regions = region_config.get('use_default_regions', True)
+            
+            template_image = None
+            if template_image_file and os.path.exists(template_image_file):
+                template_image = cv2.imread(template_image_file)
+                print(f'  Loaded template image: {template_image_file}')
+            
+            if template_file and os.path.exists(template_file):
+                from utils.region_template import load_template
+                template = load_template(template_file)
+                print(f'  Loaded template: {template_file}')
+                region_detector = RegionAwareDetector(
+                    template=template,
+                    template_image=template_image,
+                    use_registration=use_registration,
+                    registration_method=registration_method,
+                    default_confidence_threshold=default_threshold
+                )
+            elif use_default_regions:
+                print('  Using default regions (power, signal, pad, silkscreen)')
+                img_size = (args.img_size, args.img_size)
+                region_detector = create_default_region_aware_detector(
+                    image_size=img_size,
+                    power_threshold=region_thresholds.get('power', 0.5),
+                    signal_threshold=region_thresholds.get('signal', 0.3),
+                    pad_threshold=region_thresholds.get('pad', 0.4),
+                    silkscreen_threshold=region_thresholds.get('silkscreen', 0.25)
+                )
+            else:
+                print('  Warning: No template specified, region aware detection disabled')
+                use_region_aware = False
+            
+            if region_detector is not None:
+                print(f'  Region aware detection enabled (registration={use_registration})')
+        else:
+            print('  Region aware detection disabled in config')
+            use_region_aware = False
+    
     output_img_dir = None
-    if args.save_images or args.severity_output or args.heatmap_output:
+    if args.save_images or args.severity_output or args.heatmap_output or args.region_output:
         output_img_dir = output_dir / 'images'
         output_img_dir.mkdir(parents=True, exist_ok=True)
     
@@ -427,19 +613,28 @@ def main():
         severity_grader=severity_grader,
         heatmap_generator=heatmap_generator,
         heatmap_config=heatmap_config,
+        region_detector=region_detector,
+        use_region_aware=use_region_aware,
         save_severity_images=args.severity_output,
         save_heatmap_images=args.heatmap_output,
-        add_heatmap_legend=not args.no_legend
+        add_heatmap_legend=not args.no_legend,
+        save_region_images=args.region_output,
+        show_filtered=args.show_filtered
     )
     
     if args.save_json:
         json_path = output_dir / 'results.json'
         save_results_json(results, json_path)
     
-    print_summary(results, class_names, include_severity=(severity_grader is not None))
+    print_summary(
+        results, 
+        class_names, 
+        include_severity=(severity_grader is not None),
+        include_region=use_region_aware
+    )
     
     print('\n检测完成！')
-    if args.save_images or args.severity_output or args.heatmap_output:
+    if args.save_images or args.severity_output or args.heatmap_output or args.region_output:
         print(f'输出目录: {output_img_dir}')
     if args.save_json:
         print(f'JSON结果: {json_path}')

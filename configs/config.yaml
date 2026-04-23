@@ -83,3 +83,25 @@ density_heatmap:
   min_hotspot_size: 2
   draw_hotspots: true
   add_legend: true
+
+region_aware_detection:
+  enabled: true
+  use_registration: true
+  registration_method: 'homography'
+  template_file: ''
+  template_image: ''
+  default_region_threshold: 0.25
+  
+  region_thresholds:
+    power: 0.5
+    signal: 0.3
+    pad: 0.4
+    silkscreen: 0.25
+  
+  region_severity_weights:
+    power: 1.5
+    signal: 1.2
+    pad: 1.8
+    silkscreen: 0.8
+  
+  use_default_regions: true
