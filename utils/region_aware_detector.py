@@ -14,6 +14,7 @@ from utils.region_template import (
     create_default_regions,
     create_region_masks,
     get_region_for_point,
+    get_all_regions_for_point,
     draw_regions_on_image,
     load_template,
     save_template
@@ -25,6 +26,81 @@ from utils.image_registration import (
 )
 
 
+def bbox_overlap_with_mask(
+    bbox: List[int],
+    mask: np.ndarray
+) -> Tuple[float, int]:
+    x1, y1, x2, y2 = bbox
+    
+    x1 = max(0, x1)
+    y1 = max(0, y1)
+    x2 = min(mask.shape[1] - 1, x2)
+    y2 = min(mask.shape[0] - 1, y2)
+    
+    if x1 >= x2 or y1 >= y2:
+        return 0.0, 0
+    
+    bbox_mask = mask[y1:y2+1, x1:x2+1]
+    area_in_region = int(np.sum(bbox_mask > 0))
+    bbox_area = (x2 - x1 + 1) * (y2 - y1 + 1)
+    
+    overlap_ratio = area_in_region / bbox_area if bbox_area > 0 else 0.0
+    
+    return overlap_ratio, area_in_region
+
+
+def find_best_region_for_bbox(
+    bbox: List[int],
+    template: PCBTemplate,
+    with_masks: bool = True,
+    min_overlap_ratio: float = 0.1,
+    use_priority: bool = True
+) -> Tuple[PCBRegionType, PCBRegion, float]:
+    best_region = None
+    best_overlap = 0.0
+    
+    regions_to_check = template.regions
+    if use_priority:
+        regions_to_check = sorted(template.regions, key=lambda r: r.priority, reverse=True)
+    
+    for region in regions_to_check:
+        if region.mask is not None and with_masks:
+            overlap_ratio, area_in_region = bbox_overlap_with_mask(bbox, region.mask)
+            
+            if overlap_ratio > min_overlap_ratio:
+                if use_priority:
+                    return region.region_type, region, overlap_ratio
+                
+                if overlap_ratio > best_overlap:
+                    best_overlap = overlap_ratio
+                    best_region = region
+        else:
+            cx = (bbox[0] + bbox[2]) // 2
+            cy = (bbox[1] + bbox[3]) // 2
+            points = region.points
+            if len(points) >= 3:
+                from utils.region_template import point_in_polygon
+                if point_in_polygon((cx, cy), points):
+                    if use_priority:
+                        return region.region_type, region, 1.0
+                    
+                    if best_region is None:
+                        best_overlap = 1.0
+                        best_region = region
+    
+    if best_region is not None:
+        return best_region.region_type, best_region, best_overlap
+    
+    return PCBRegionType.UNKNOWN, PCBRegion(
+        region_type=PCBRegionType.UNKNOWN,
+        region_name=REGION_NAMES[PCBRegionType.UNKNOWN],
+        points=[],
+        confidence_threshold=0.5,
+        severity_weight=1.0,
+        priority=0
+    ), 0.0
+
+
 @dataclass
 class RegionAwareDetection:
     detection: Dict
@@ -34,6 +110,8 @@ class RegionAwareDetection:
     region_threshold: float
     is_filtered: bool
     original_score: float
+    overlap_ratio: float = 0.0
+    all_matched_regions: List[Tuple[PCBRegionType, str]] = None
 
 
 class RegionAwareDetector:
@@ -142,33 +220,89 @@ class RegionAwareDetector:
     def get_region_for_detection(
         self,
         detection: Dict,
-        image_shape: Tuple[int, int]
-    ) -> Tuple[PCBRegionType, PCBRegion]:
+        image_shape: Tuple[int, int],
+        use_bbox_overlap: bool = True,
+        min_overlap_ratio: float = 0.1,
+        use_priority: bool = True,
+        return_all_matched: bool = False
+    ):
         bbox = detection['bbox']
         x1, y1, x2, y2 = bbox
         
-        cx = (x1 + x2) // 2
-        cy = (y1 + y2) // 2
+        if self.template is None:
+            unknown_region = PCBRegion(
+                region_type=PCBRegionType.UNKNOWN,
+                region_name=REGION_NAMES[PCBRegionType.UNKNOWN],
+                points=[],
+                confidence_threshold=self.default_confidence_threshold,
+                severity_weight=1.0,
+                priority=0
+            )
+            if return_all_matched:
+                return PCBRegionType.UNKNOWN, unknown_region, 0.0, []
+            return PCBRegionType.UNKNOWN, unknown_region
         
-        if self.template is not None:
-            region_type, region = get_region_for_point((cx, cy), self.template, with_masks=self.region_masks_initialized)
-            return region_type, region
+        all_matched = []
         
-        return PCBRegionType.UNKNOWN, PCBRegion(
-            region_type=PCBRegionType.UNKNOWN,
-            region_name=REGION_NAMES[PCBRegionType.UNKNOWN],
-            points=[],
-            confidence_threshold=self.default_confidence_threshold,
-            severity_weight=1.0
-        )
+        if use_bbox_overlap and self.region_masks_initialized:
+            region_type, region, overlap_ratio = find_best_region_for_bbox(
+                bbox,
+                self.template,
+                with_masks=True,
+                min_overlap_ratio=min_overlap_ratio,
+                use_priority=use_priority
+            )
+            
+            if return_all_matched:
+                matched = get_all_regions_for_point(
+                    ((x1 + x2) // 2, (y1 + y2) // 2),
+                    self.template,
+                    with_masks=True
+                )
+                all_matched = [(rt, r.region_name) for rt, r in matched]
+        else:
+            cx = (x1 + x2) // 2
+            cy = (y1 + y2) // 2
+            
+            region_type, region = get_region_for_point(
+                (cx, cy),
+                self.template,
+                with_masks=self.region_masks_initialized,
+                use_priority=use_priority
+            )
+            overlap_ratio = 1.0
+            
+            if return_all_matched:
+                matched = get_all_regions_for_point(
+                    (cx, cy),
+                    self.template,
+                    with_masks=self.region_masks_initialized
+                )
+                all_matched = [(rt, r.region_name) for rt, r in matched]
+        
+        if return_all_matched:
+            return region_type, region, overlap_ratio, all_matched
+        
+        return region_type, region
     
     def adjust_detection_by_region(
         self,
         detection: Dict,
         image_shape: Tuple[int, int],
-        global_threshold: Optional[float] = None
+        global_threshold: Optional[float] = None,
+        use_bbox_overlap: bool = True,
+        min_overlap_ratio: float = 0.1,
+        use_priority: bool = True
     ) -> RegionAwareDetection:
-        region_type, region = self.get_region_for_detection(detection, image_shape)
+        result = self.get_region_for_detection(
+            detection,
+            image_shape,
+            use_bbox_overlap=use_bbox_overlap,
+            min_overlap_ratio=min_overlap_ratio,
+            use_priority=use_priority,
+            return_all_matched=True
+        )
+        region_type, region, overlap_ratio, all_matched = result
         
         original_score = detection['score']
         region_threshold = region.confidence_threshold
@@ -185,7 +319,9 @@ class RegionAwareDetector:
             adjusted_confidence=original_score,
             region_threshold=region_threshold,
             is_filtered=is_filtered,
-            original_score=original_score
+            original_score=original_score,
+            overlap_ratio=overlap_ratio,
+            all_matched_regions=all_matched
         )
     
     def filter_detections_by_region(
@@ -355,13 +491,22 @@ def region_aware_detections_to_dict(
 ) -> List[Dict]:
     result = []
     for det in detections:
-        result.append({
+        det_dict = {
             'detection': det.detection,
             'region_type': int(det.region_type),
             'region_name': det.region_name,
             'adjusted_confidence': det.adjusted_confidence,
             'region_threshold': det.region_threshold,
             'is_filtered': det.is_filtered,
-            'original_score': det.original_score
-        })
+            'original_score': det.original_score,
+            'overlap_ratio': det.overlap_ratio
+        }
+        
+        if det.all_matched_regions is not None:
+            det_dict['all_matched_regions'] = [
+                {'region_type': int(rt), 'region_name': rn}
+                for rt, rn in det.all_matched_regions
+            ]
+        
+        result.append(det_dict)
     return result

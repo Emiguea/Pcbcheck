@@ -31,9 +31,11 @@ from .region_template import (
     create_default_regions,
     create_region_masks,
     get_region_for_point,
+    get_all_regions_for_point,
     draw_regions_on_image,
     load_template,
-    save_template
+    save_template,
+    point_in_polygon
 )
 from .image_registration import (
     ImageRegistrator,
@@ -45,7 +47,9 @@ from .region_aware_detector import (
     RegionAwareDetection,
     RegionAwareDetector,
     create_default_region_aware_detector,
-    region_aware_detections_to_dict
+    region_aware_detections_to_dict,
+    bbox_overlap_with_mask,
+    find_best_region_for_bbox
 )
 
 __all__ = [
@@ -58,8 +62,10 @@ __all__ = [
     'PCBRegion', 'PCBTemplate', 'PCBRegionType',
     'REGION_NAMES', 'REGION_COLORS',
     'create_default_regions', 'create_region_masks', 'get_region_for_point',
+    'get_all_regions_for_point', 'point_in_polygon',
     'draw_regions_on_image', 'load_template', 'save_template',
     'ImageRegistrator', 'RegistrationResult', 'align_by_template', 'simple_align_by_resize',
     'RegionAwareDetection', 'RegionAwareDetector',
-    'create_default_region_aware_detector', 'region_aware_detections_to_dict'
+    'create_default_region_aware_detector', 'region_aware_detections_to_dict',
+    'bbox_overlap_with_mask', 'find_best_region_for_bbox'
 ]

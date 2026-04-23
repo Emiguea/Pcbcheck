@@ -92,6 +92,11 @@ region_aware_detection:
   template_image: ''
   default_region_threshold: 0.25
   
+  use_overlap_design: false
+  use_bbox_overlap: true
+  min_overlap_ratio: 0.1
+  use_priority: true
+  
   region_thresholds:
     power: 0.5
     signal: 0.3
@@ -103,5 +108,11 @@ region_aware_detection:
     signal: 1.2
     pad: 1.8
     silkscreen: 0.8
+  
+  region_priorities:
+    power: 3
+    signal: 2
+    pad: 4
+    silkscreen: 1
   
   use_default_regions: true

@@ -41,6 +41,7 @@ class PCBRegion:
     confidence_threshold: float = 0.5
     severity_weight: float = 1.0
     description: str = ''
+    priority: int = 0
     mask: Optional[np.ndarray] = None
     
     def to_dict(self) -> Dict:
@@ -50,7 +51,8 @@ class PCBRegion:
             'points': self.points,
             'confidence_threshold': self.confidence_threshold,
             'severity_weight': self.severity_weight,
-            'description': self.description
+            'description': self.description,
+            'priority': self.priority
         }
     
     @classmethod
@@ -61,7 +63,8 @@ class PCBRegion:
             points=data['points'],
             confidence_threshold=data.get('confidence_threshold', 0.5),
             severity_weight=data.get('severity_weight', 1.0),
-            description=data.get('description', '')
+            description=data.get('description', ''),
+            priority=data.get('priority', 0)
         )
 
 
@@ -99,47 +102,93 @@ def create_default_regions(
     power_threshold: float = 0.5,
     signal_threshold: float = 0.3,
     pad_threshold: float = 0.4,
-    silkscreen_threshold: float = 0.25
+    silkscreen_threshold: float = 0.25,
+    use_overlap_design: bool = False
 ) -> List[PCBRegion]:
     h, w = image_size
     
     regions = []
     
-    regions.append(PCBRegion(
-        region_type=PCBRegionType.POWER,
-        region_name=REGION_NAMES[PCBRegionType.POWER],
-        points=[(0, 0), (w // 4, 0), (w // 4, h), (0, h)],
-        confidence_threshold=power_threshold,
-        severity_weight=1.5,
-        description='电源区域 - 高电压/大电流区域，缺陷容忍度低'
-    ))
-    
-    regions.append(PCBRegion(
-        region_type=PCBRegionType.SIGNAL,
-        region_name=REGION_NAMES[PCBRegionType.SIGNAL],
-        points=[(w // 4, 0), (w * 3 // 4, 0), (w * 3 // 4, h), (w // 4, h)],
-        confidence_threshold=signal_threshold,
-        severity_weight=1.2,
-        description='信号区域 - 信号传输区域'
-    ))
-    
-    regions.append(PCBRegion(
-        region_type=PCBRegionType.PAD,
-        region_name=REGION_NAMES[PCBRegionType.PAD],
-        points=[(w * 3 // 4, 0), (w, 0), (w, h), (w * 3 // 4, h)],
-        confidence_threshold=pad_threshold,
-        severity_weight=1.8,
-        description='焊盘区域 - 焊接区域，缺陷容忍度最低'
-    ))
-    
-    regions.append(PCBRegion(
-        region_type=PCBRegionType.SILKSCREEN,
-        region_name=REGION_NAMES[PCBRegionType.SILKSCREEN],
-        points=[(w // 6, h // 6), (w * 5 // 6, h // 6), (w * 5 // 6, h * 5 // 6), (w // 6, h * 5 // 6)],
-        confidence_threshold=silkscreen_threshold,
-        severity_weight=0.8,
-        description='丝印区域 - 文字标识区域，缺陷容忍度高'
-    ))
+    if use_overlap_design:
+        regions.append(PCBRegion(
+            region_type=PCBRegionType.PAD,
+            region_name=REGION_NAMES[PCBRegionType.PAD],
+            points=[(w * 3 // 4, 0), (w, 0), (w, h), (w * 3 // 4, h)],
+            confidence_threshold=pad_threshold,
+            severity_weight=1.8,
+            priority=4,
+            description='焊盘区域 - 焊接区域，缺陷容忍度最低，优先级最高'
+        ))
+        
+        regions.append(PCBRegion(
+            region_type=PCBRegionType.POWER,
+            region_name=REGION_NAMES[PCBRegionType.POWER],
+            points=[(0, 0), (w // 4, 0), (w // 4, h), (0, h)],
+            confidence_threshold=power_threshold,
+            severity_weight=1.5,
+            priority=3,
+            description='电源区域 - 高电压/大电流区域，缺陷容忍度低'
+        ))
+        
+        regions.append(PCBRegion(
+            region_type=PCBRegionType.SIGNAL,
+            region_name=REGION_NAMES[PCBRegionType.SIGNAL],
+            points=[(w // 4, 0), (w * 3 // 4, 0), (w * 3 // 4, h), (w // 4, h)],
+            confidence_threshold=signal_threshold,
+            severity_weight=1.2,
+            priority=2,
+            description='信号区域 - 信号传输区域'
+        ))
+        
+        regions.append(PCBRegion(
+            region_type=PCBRegionType.SILKSCREEN,
+            region_name=REGION_NAMES[PCBRegionType.SILKSCREEN],
+            points=[(w // 6, h // 6), (w * 5 // 6, h // 6), (w * 5 // 6, h * 5 // 6), (w // 6, h * 5 // 6)],
+            confidence_threshold=silkscreen_threshold,
+            severity_weight=0.8,
+            priority=1,
+            description='丝印区域 - 文字标识区域，缺陷容忍度高，优先级最低'
+        ))
+    else:
+        regions.append(PCBRegion(
+            region_type=PCBRegionType.POWER,
+            region_name=REGION_NAMES[PCBRegionType.POWER],
+            points=[(0, 0), (w // 3, 0), (w // 3, h // 2), (0, h // 2)],
+            confidence_threshold=power_threshold,
+            severity_weight=1.5,
+            priority=3,
+            description='电源区域 - 左上区域，高电压/大电流区域'
+        ))
+        
+        regions.append(PCBRegion(
+            region_type=PCBRegionType.SIGNAL,
+            region_name=REGION_NAMES[PCBRegionType.SIGNAL],
+            points=[(w // 3, 0), (w * 2 // 3, 0), (w * 2 // 3, h), (w // 3, h)],
+            confidence_threshold=signal_threshold,
+            severity_weight=1.2,
+            priority=2,
+            description='信号区域 - 中间区域，信号传输区域'
+        ))
+        
+        regions.append(PCBRegion(
+            region_type=PCBRegionType.PAD,
+            region_name=REGION_NAMES[PCBRegionType.PAD],
+            points=[(w * 2 // 3, 0), (w, 0), (w, h // 2), (w * 2 // 3, h // 2)],
+            confidence_threshold=pad_threshold,
+            severity_weight=1.8,
+            priority=4,
+            description='焊盘区域 - 右上区域，焊接区域'
+        ))
+        
+        regions.append(PCBRegion(
+            region_type=PCBRegionType.SILKSCREEN,
+            region_name=REGION_NAMES[PCBRegionType.SILKSCREEN],
+            points=[(0, h // 2), (w, h // 2), (w, h), (0, h)],
+            confidence_threshold=silkscreen_threshold,
+            severity_weight=0.8,
+            priority=1,
+            description='丝印区域 - 下半区域，文字标识区域'
+        ))
     
     return regions
 
@@ -177,11 +226,16 @@ def create_region_masks(template: PCBTemplate, image_size: Tuple[int, int] = Non
 def get_region_for_point(
     point: Tuple[int, int],
     template: PCBTemplate,
-    with_masks: bool = True
+    with_masks: bool = True,
+    use_priority: bool = True
 ) -> Tuple[PCBRegionType, PCBRegion]:
     x, y = point
     
-    for region in template.regions:
+    regions_to_check = template.regions
+    if use_priority:
+        regions_to_check = sorted(template.regions, key=lambda r: r.priority, reverse=True)
+    
+    for region in regions_to_check:
         if region.mask is not None and with_masks:
             if 0 <= y < region.mask.shape[0] and 0 <= x < region.mask.shape[1]:
                 if region.mask[y, x] > 0:
@@ -198,8 +252,33 @@ def get_region_for_point(
         points=[],
         confidence_threshold=0.5,
         severity_weight=1.0,
+        priority=0,
         description='未知区域'
     )
+
+
+def get_all_regions_for_point(
+    point: Tuple[int, int],
+    template: PCBTemplate,
+    with_masks: bool = True
+) -> List[Tuple[PCBRegionType, PCBRegion]]:
+    x, y = point
+    matched_regions = []
+    
+    for region in template.regions:
+        if region.mask is not None and with_masks:
+            if 0 <= y < region.mask.shape[0] and 0 <= x < region.mask.shape[1]:
+                if region.mask[y, x] > 0:
+                    matched_regions.append((region.region_type, region))
+        else:
+            points = region.points
+            if len(points) >= 3:
+                if point_in_polygon(point, points):
+                    matched_regions.append((region.region_type, region))
+    
+    matched_regions.sort(key=lambda r: r[1].priority, reverse=True)
+    
+    return matched_regions
 
 
 def point_in_polygon(point: Tuple[int, int], polygon: List[Tuple[int, int]]) -> bool:
