@@ -1,0 +1,107 @@
+nc: 3
+names: ['短路', '断路', '焊点缺失']
+
+img_size: 640
+
+anchors:
+  - [10,13, 16,30, 33,23]
+  - [30,61, 62,45, 59,119]
+  - [116,90, 156,198, 373,326]
+
+batch_size: 16
+epochs: 100
+lr0: 0.01
+lrf: 0.01
+momentum: 0.937
+weight_decay: 0.0005
+warmup_epochs: 3
+warmup_momentum: 0.8
+warmup_bias_lr: 0.1
+box: 0.05
+cls: 0.5
+cls_pw: 1.0
+obj: 1.0
+obj_pw: 1.0
+iou_t: 0.20
+anchor_t: 4.0
+fl_gamma: 0.0
+hsv_h: 0.015
+hsv_s: 0.7
+hsv_v: 0.4
+degrees: 0.0
+translate: 0.1
+scale: 0.5
+shear: 0.0
+perspective: 0.0
+flipud: 0.0
+fliplr: 0.5
+mosaic: 1.0
+mixup: 0.0
+copy_paste: 0.0
+
+depth_multiple: 0.33
+width_multiple: 0.50
+
+train: ./datasets/train
+val: ./datasets/val
+test: ./datasets/test
+
+output_dir: ./runs
+
+severity_grading:
+  enabled: true
+  category_weights:
+    '短路': 3.5
+    '断路': 3.2
+    '焊点缺失': 2.8
+  size_weights:
+    tiny: 0.5
+    small: 1.0
+    medium: 1.5
+    large: 2.0
+    huge: 2.5
+  size_thresholds:
+    tiny: 100
+    small: 400
+    medium: 900
+    large: 1600
+  confidence_weight: 1.2
+  density_weight: 0.8
+  severity_thresholds:
+    critical: 8.0
+    high: 6.0
+    medium: 4.0
+    low: 2.0
+  max_density_radius: 100
+
+density_heatmap:
+  enabled: true
+  grid_size: 20
+  sigma: 50.0
+  alpha: 0.6
+  threshold_ratio: 0.7
+  min_hotspot_size: 2
+  draw_hotspots: true
+  add_legend: true
+
+region_aware_detection:
+  enabled: true
+  use_registration: true
+  registration_method: 'homography'
+  template_file: ''
+  template_image: ''
+  default_region_threshold: 0.25
+  
+  region_thresholds:
+    power: 0.5
+    signal: 0.3
+    pad: 0.4
+    silkscreen: 0.25
+  
+  region_severity_weights:
+    power: 1.5
+    signal: 1.2
+    pad: 1.8
+    silkscreen: 0.8
+  
+  use_default_regions: true
