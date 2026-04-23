@@ -35,17 +35,24 @@ def avg_iou(boxes, clusters):
     return np.mean([np.max(iou(boxes[i], clusters)) for i in range(boxes.shape[0])])
 
 
-def kmeans(boxes, k, dist=np.median):
+def kmeans(boxes, k, dist=np.median, max_iter=1000):
     rows = boxes.shape[0]
+    
+    if rows < k:
+        raise ValueError(f"Number of samples ({rows}) is less than number of clusters ({k})")
     
     distances = np.empty((rows, k))
     last_clusters = np.zeros((rows,))
     
     np.random.seed()
     
-    clusters = boxes[np.random.choice(rows, k, replace=False)]
+    initial_indices = np.random.choice(rows, k, replace=False)
+    clusters = boxes[initial_indices].copy()
     
-    while True:
+    for iteration in range(max_iter):
+        valid_clusters = ~np.any(np.isnan(clusters), axis=1)
+        num_valid_clusters = int(valid_clusters.sum())
+        
         for row in range(rows):
             distances[row] = 1 - iou(boxes[row], clusters)
         
@@ -55,9 +62,34 @@ def kmeans(boxes, k, dist=np.median):
             break
         
         for cluster in range(k):
-            clusters[cluster] = dist(boxes[nearest_clusters == cluster], axis=0)
+            cluster_mask = nearest_clusters == cluster
+            num_in_cluster = int(cluster_mask.sum())
+            
+            if num_in_cluster == 0:
+                if num_valid_clusters > 1:
+                    all_distances = np.min(distances[:, valid_clusters], axis=1)
+                    farthest_idx = np.argmax(all_distances)
+                    clusters[cluster] = boxes[farthest_idx]
+                else:
+                    random_idx = np.random.choice(rows)
+                    clusters[cluster] = boxes[random_idx]
+            else:
+                cluster_boxes = boxes[cluster_mask]
+                new_center = dist(cluster_boxes, axis=0)
+                
+                if np.any(np.isnan(new_center)):
+                    random_idx = np.random.choice(rows)
+                    clusters[cluster] = boxes[random_idx]
+                else:
+                    clusters[cluster] = new_center
         
-        last_clusters = nearest_clusters
+        last_clusters = nearest_clusters.copy()
+    
+    if np.any(np.isnan(clusters)):
+        for cluster in range(k):
+            if np.any(np.isnan(clusters[cluster])):
+                random_idx = np.random.choice(rows)
+                clusters[cluster] = boxes[random_idx]
     
     return clusters
 
