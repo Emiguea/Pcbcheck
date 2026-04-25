@@ -35,7 +35,7 @@ def avg_iou(boxes, clusters):
     return np.mean([np.max(iou(boxes[i], clusters)) for i in range(boxes.shape[0])])
 
 
-def kmeans(boxes, k, dist=np.median, max_iter=1000):
+def kmeans(boxes, k, dist=np.median, max_iter=1000, seed=42):
     rows = boxes.shape[0]
     
     if rows < k:
@@ -44,9 +44,9 @@ def kmeans(boxes, k, dist=np.median, max_iter=1000):
     distances = np.empty((rows, k))
     last_clusters = np.zeros((rows,))
     
-    np.random.seed()
+    np_rng = np.random.RandomState(seed)
     
-    initial_indices = np.random.choice(rows, k, replace=False)
+    initial_indices = np_rng.choice(rows, k, replace=False)
     clusters = boxes[initial_indices].copy()
     
     for iteration in range(max_iter):
@@ -71,14 +71,14 @@ def kmeans(boxes, k, dist=np.median, max_iter=1000):
                     farthest_idx = np.argmax(all_distances)
                     clusters[cluster] = boxes[farthest_idx]
                 else:
-                    random_idx = np.random.choice(rows)
+                    random_idx = np_rng.choice(rows)
                     clusters[cluster] = boxes[random_idx]
             else:
                 cluster_boxes = boxes[cluster_mask]
                 new_center = dist(cluster_boxes, axis=0)
                 
                 if np.any(np.isnan(new_center)):
-                    random_idx = np.random.choice(rows)
+                    random_idx = np_rng.choice(rows)
                     clusters[cluster] = boxes[random_idx]
                 else:
                     clusters[cluster] = new_center
@@ -88,13 +88,13 @@ def kmeans(boxes, k, dist=np.median, max_iter=1000):
     if np.any(np.isnan(clusters)):
         for cluster in range(k):
             if np.any(np.isnan(clusters[cluster])):
-                random_idx = np.random.choice(rows)
+                random_idx = np_rng.choice(rows)
                 clusters[cluster] = boxes[random_idx]
     
     return clusters
 
 
-def generate_anchors(data_dir, k=9, img_size=640):
+def generate_anchors(data_dir, k=9, img_size=640, seed=42):
     print(f'Loading labels from {data_dir}...')
     labels = load_dataset_labels(data_dir)
     
@@ -112,7 +112,7 @@ def generate_anchors(data_dir, k=9, img_size=640):
     labels = labels * img_size
     
     print('Running K-means clustering...')
-    anchors = kmeans(labels, k)
+    anchors = kmeans(labels, k, seed=seed)
     
     areas = anchors[:, 0] * anchors[:, 1]
     sorted_indices = np.argsort(areas)

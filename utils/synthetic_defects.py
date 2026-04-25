@@ -10,8 +10,9 @@ class SyntheticDefectGenerator:
     def __init__(self, img_size: int = 640, seed: int = 42):
         self.img_size = img_size
         self.seed = seed
-        random.seed(seed)
-        np.random.seed(seed)
+        
+        self.rng = random.Random(seed)
+        self.np_rng = np.random.RandomState(seed)
         
         self.defect_types = [0, 1, 2]  # 0: 短路, 1: 断路, 2: 焊点缺失
         self.defect_names = {0: '短路', 1: '断路', 2: '焊点缺失'}
@@ -25,27 +26,27 @@ class SyntheticDefectGenerator:
     def generate_pcb_background(self) -> np.ndarray:
         img = np.full((self.img_size, self.img_size, 3), self.pcb_color, dtype=np.uint8)
         
-        num_traces = random.randint(20, 50)
+        num_traces = self.rng.randint(20, 50)
         for _ in range(num_traces):
-            trace_width = random.randint(2, 8)
-            is_horizontal = random.choice([True, False])
+            trace_width = self.rng.randint(2, 8)
+            is_horizontal = self.rng.choice([True, False])
             
             if is_horizontal:
-                y = random.randint(0, self.img_size)
-                x1 = random.randint(0, self.img_size // 2)
-                x2 = random.randint(x1 + 50, self.img_size)
+                y = self.rng.randint(0, self.img_size)
+                x1 = self.rng.randint(0, self.img_size // 2)
+                x2 = self.rng.randint(x1 + 50, self.img_size)
                 cv2.line(img, (x1, y), (x2, y), self.trace_color, trace_width)
             else:
-                x = random.randint(0, self.img_size)
-                y1 = random.randint(0, self.img_size // 2)
-                y2 = random.randint(y1 + 50, self.img_size)
+                x = self.rng.randint(0, self.img_size)
+                y1 = self.rng.randint(0, self.img_size // 2)
+                y2 = self.rng.randint(y1 + 50, self.img_size)
                 cv2.line(img, (x, y1), (x, y2), self.trace_color, trace_width)
         
-        num_pads = random.randint(10, 30)
+        num_pads = self.rng.randint(10, 30)
         for _ in range(num_pads):
-            x = random.randint(50, self.img_size - 50)
-            y = random.randint(50, self.img_size - 50)
-            pad_size = random.randint(10, 30)
+            x = self.rng.randint(50, self.img_size - 50)
+            y = self.rng.randint(50, self.img_size - 50)
+            pad_size = self.rng.randint(10, 30)
             
             cv2.rectangle(img, (x - pad_size // 2, y - pad_size // 2),
                          (x + pad_size // 2, y + pad_size // 2), self.solder_color, -1)
@@ -55,18 +56,18 @@ class SyntheticDefectGenerator:
     def add_short_circuit(self, img: np.ndarray) -> Tuple[np.ndarray, Tuple[int, int, int, int]]:
         h, w = img.shape[:2]
         
-        x1 = random.randint(50, w - 50)
-        y1 = random.randint(50, h - 50)
+        x1 = self.rng.randint(50, w - 50)
+        y1 = self.rng.randint(50, h - 50)
         
-        angle = random.uniform(0, 2 * np.pi)
-        length = random.randint(20, 100)
+        angle = self.rng.uniform(0, 2 * np.pi)
+        length = self.rng.randint(20, 100)
         x2 = int(x1 + length * np.cos(angle))
         y2 = int(y1 + length * np.sin(angle))
         
         x2 = max(0, min(w - 1, x2))
         y2 = max(0, min(h - 1, y2))
         
-        line_width = random.randint(2, 6)
+        line_width = self.rng.randint(2, 6)
         
         cv2.line(img, (x1, y1), (x2, y2), self.trace_color, line_width)
         
@@ -83,22 +84,22 @@ class SyntheticDefectGenerator:
     def add_open_circuit(self, img: np.ndarray) -> Tuple[np.ndarray, Tuple[int, int, int, int]]:
         h, w = img.shape[:2]
         
-        x = random.randint(50, w - 50)
-        y = random.randint(50, h - 50)
-        is_horizontal = random.choice([True, False])
+        x = self.rng.randint(50, w - 50)
+        y = self.rng.randint(50, h - 50)
+        is_horizontal = self.rng.choice([True, False])
         
         if is_horizontal:
-            trace_length = random.randint(30, 100)
-            gap = random.randint(5, 20)
-            cv2.line(img, (x - trace_length // 2, y), (x - gap // 2, y), self.trace_color, random.randint(3, 8))
-            cv2.line(img, (x + gap // 2, y), (x + trace_length // 2, y), self.trace_color, random.randint(3, 8))
+            trace_length = self.rng.randint(30, 100)
+            gap = self.rng.randint(5, 20)
+            cv2.line(img, (x - trace_length // 2, y), (x - gap // 2, y), self.trace_color, self.rng.randint(3, 8))
+            cv2.line(img, (x + gap // 2, y), (x + trace_length // 2, y), self.trace_color, self.rng.randint(3, 8))
             
             bbox = (x - trace_length // 2 - 5, y - 10, x + trace_length // 2 + 5, y + 10)
         else:
-            trace_length = random.randint(30, 100)
-            gap = random.randint(5, 20)
-            cv2.line(img, (x, y - trace_length // 2), (x, y - gap // 2), self.trace_color, random.randint(3, 8))
-            cv2.line(img, (x, y + gap // 2), (x, y + trace_length // 2), self.trace_color, random.randint(3, 8))
+            trace_length = self.rng.randint(30, 100)
+            gap = self.rng.randint(5, 20)
+            cv2.line(img, (x, y - trace_length // 2), (x, y - gap // 2), self.trace_color, self.rng.randint(3, 8))
+            cv2.line(img, (x, y + gap // 2), (x, y + trace_length // 2), self.trace_color, self.rng.randint(3, 8))
             
             bbox = (x - 10, y - trace_length // 2 - 5, x + 10, y + trace_length // 2 + 5)
         
@@ -107,13 +108,13 @@ class SyntheticDefectGenerator:
     def add_missing_solder(self, img: np.ndarray) -> Tuple[np.ndarray, Tuple[int, int, int, int]]:
         h, w = img.shape[:2]
         
-        x = random.randint(50, w - 50)
-        y = random.randint(50, h - 50)
-        pad_size = random.randint(15, 30)
+        x = self.rng.randint(50, w - 50)
+        y = self.rng.randint(50, h - 50)
+        pad_size = self.rng.randint(15, 30)
         
-        x1 = random.randint(max(0, x - 100), x - 20)
-        x2 = random.randint(x + 20, min(w - 1, x + 100))
-        cv2.line(img, (x1, y), (x2, y), self.trace_color, random.randint(2, 5))
+        x1 = self.rng.randint(max(0, x - 100), x - 20)
+        x2 = self.rng.randint(x + 20, min(w - 1, x + 100))
+        cv2.line(img, (x1, y), (x2, y), self.trace_color, self.rng.randint(2, 5))
         
         bbox = (x - pad_size // 2, y - pad_size // 2, x + pad_size // 2, y + pad_size // 2)
         
@@ -121,13 +122,13 @@ class SyntheticDefectGenerator:
 
     def generate_defect_image(self, num_defects: int = None) -> Tuple[np.ndarray, List[Dict]]:
         if num_defects is None:
-            num_defects = random.randint(1, 5)
+            num_defects = self.rng.randint(1, 5)
         
         img = self.generate_pcb_background()
         defects = []
         
         for _ in range(num_defects):
-            defect_type = random.choice(self.defect_types)
+            defect_type = self.rng.choice(self.defect_types)
             
             if defect_type == 0:  # 短路
                 img, bbox = self.add_short_circuit(img)

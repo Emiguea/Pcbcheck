@@ -7,10 +7,13 @@ from pathlib import Path
 import glob
 
 class PCBDefectDataset(Dataset):
-    def __init__(self, data_dir, img_size=640, augment=True, hyp=None):
+    def __init__(self, data_dir, img_size=640, augment=True, hyp=None, seed=42):
         self.img_size = img_size
         self.augment = augment
         self.hyp = hyp if hyp is not None else {}
+        self.seed = seed
+        
+        self.np_rng = np.random.RandomState(seed)
         
         self.img_files = []
         self.label_files = []
@@ -105,12 +108,12 @@ class PCBDefectDataset(Dataset):
     def augment_image(self, img, labels):
         hyp = self.hyp
         
-        if np.random.random() < hyp.get('fliplr', 0.5):
+        if self.np_rng.random() < hyp.get('fliplr', 0.5):
             img = np.fliplr(img)
             if len(labels):
                 labels[:, 1] = 1 - labels[:, 1]
         
-        if np.random.random() < hyp.get('flipud', 0.0):
+        if self.np_rng.random() < hyp.get('flipud', 0.0):
             img = np.flipud(img)
             if len(labels):
                 labels[:, 2] = 1 - labels[:, 2]
@@ -120,7 +123,7 @@ class PCBDefectDataset(Dataset):
         hsv_v = hyp.get('hsv_v', 0.4)
         
         if hsv_h or hsv_s or hsv_v:
-            r = np.random.uniform(-1, 1, 3) * [hsv_h, hsv_s, hsv_v] + 1
+            r = self.np_rng.uniform(-1, 1, 3) * [hsv_h, hsv_s, hsv_v] + 1
             hue, sat, val = cv2.split(cv2.cvtColor(img, cv2.COLOR_RGB2HSV))
             dtype = img.dtype
             
