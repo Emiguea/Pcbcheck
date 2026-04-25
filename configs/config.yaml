@@ -48,6 +48,33 @@ test: ./datasets/test
 
 output_dir: ./runs
 
+synthetic_data:
+  enabled: true
+  path: ./datasets/synthetic
+  num_images: 2000
+  img_size: 640
+
+three_stage_training:
+  enabled: true
+  
+  stage1:
+    name: ImageNet_Pretraining_Adaptation
+    epochs: 10
+    lr_multiplier: 0.1
+    enabled: true
+  
+  stage2:
+    name: Synthetic_Data_Pretraining
+    epochs: 30
+    lr_multiplier: 0.5
+    enabled: true
+  
+  stage3:
+    name: Real_Data_Finetuning
+    epochs: 50
+    lr_multiplier: 1.0
+    enabled: true
+
 severity_grading:
   enabled: true
   category_weights:
